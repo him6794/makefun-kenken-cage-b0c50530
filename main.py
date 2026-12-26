@@ -1,159 +1,200 @@
+# KenKen solver: cage value-tuple enumeration (row/col-distinct within a
+# cage) + bitmask candidate propagation (cage tuples, row/col singles and
+# hidden singles) + MRV branching. stdlib only.
 import os, sys
-from itertools import product
 
-def _tuples(cells, op, target, n):
-    """All value tuples (one per cell, in cage order) satisfying op/target and
-    row/col distinctness within the cage."""
+_TUPLE_CACHE = {}
+
+def _cage_tuples(op, target, cells, n):
+    """All value tuples (one per cell, in listed order) meeting op/target
+    and with distinct values on cells sharing a row or column."""
+    key = (op, target, cells, n)
+    got = _TUPLE_CACHE.get(key)
+    if got is not None:
+        return got
     m = len(cells)
-    if op == '=':
-        return [(target,)] if 1 <= target <= n else []
-    if m == 1:
-        return [(target,)] if 1 <= target <= n else []
-    seen_rows = set(); seen_cols = set()
-    for r, c in cells:
-        if r in seen_rows or c in seen_cols:
-            pass  # distinctness handled per-tuple below
     out = []
-    for tup in product(range(1, n + 1), repeat=m):
-        ok = True
-        for i in range(m):
-            for j in range(i + 1, m):
-                if cells[i][0] == cells[j][0] or cells[i][1] == cells[j][1]:
-                    if tup[i] == tup[j]:
-                        ok = False; break
-            if not ok:
-                break
-        if not ok:
-            continue
-        if op == '+':
-            if sum(tup) != target: continue
-        elif op == '*':
-            p = 1
-            for v in tup: p *= v
-            if p != target: continue
-        elif op == '-':
-            if abs(tup[0] - tup[1]) != target: continue
-        elif op == '/':
-            a, b = tup
-            if a > b and a % b != 0: continue
-            if b > a and b % a != 0: continue
-            if max(a, b) // min(a, b) != target: continue
-        out.append(tup)
+    if op == '=':
+        out = [(target,)] if 1 <= target <= n else []
+    elif m == 2 and op in ('-', '/'):
+        r0, c0 = cells[0]
+        r1, c1 = cells[1]
+        same = r0 == r1 or c0 == c1
+        for a in range(1, n + 1):
+            for b in range(1, n + 1):
+                if same and a == b:
+                    continue
+                if op == '-':
+                    if abs(a - b) == target:
+                        out.append((a, b))
+                else:
+                    hi, lo = (a, b) if a >= b else (b, a)
+                    if lo and hi % lo == 0 and hi // lo == target:
+                        out.append((a, b))
+    else:
+        # '+' or '*' (m >= 2); recursive with sum/product pruning.
+        assign = [0] * m
+        def rec(k, acc):
+            if k == m:
+                if acc == target:
+                    out.append(tuple(assign))
+                return
+            r, c = cells[k]
+            for v in range(1, n + 1):
+                ok = True
+                for j in range(k):
+                    if assign[j] == v and (cells[j][0] == r or cells[j][1] == c):
+                        ok = False
+                        break
+                if not ok:
+                    continue
+                if op == '+':
+                    na = acc + v
+                    if na > target or na + (m - k - 1) > target:
+                        continue
+                else:  # '*'
+                    na = acc * v
+                    if na > target or target % na:
+                        continue
+                assign[k] = v
+                rec(k + 1, na)
+                assign[k] = 0
+        rec(0, 0 if op == '+' else 1)
+    _TUPLE_CACHE[key] = out
     return out
 
-def solve_one(n, cages):
-    """cages: list of (op, target, [(r, c), ...]). Return solved grid as list
-    of rows, or None."""
-    cell_cage = {}
-    cage_tuples = []
-    for ci, (op, target, cells) in enumerate(cages):
-        for cell in cells:
-            cell_cage[cell] = ci
-        cage_tuples.append(_tuples(cells, op, target, n))
-    full = (1 << n) - 1
-    # peers: same row or column
-    peers = {}
-    for r in range(n):
+class _Solver:
+    def __init__(self, n, cages):
+        self.n = n
+        self.full = (1 << n) - 1
+        self.cages = []  # (cell_indices tuple, tuples as list of value-bit tuples)
+        for op, target, cells in cages:
+            tuples = _cage_tuples(op, target, tuple(cells), n)
+            self.cages.append((tuple(r * n + c for r, c in cells),
+                               [tuple(1 << (v - 1) for v in t) for t in tuples]))
+        self.units = []
+        for r in range(n):
+            self.units.append([r * n + c for c in range(n)])
         for c in range(n):
-            peers[(r, c)] = ([(r, cc) for cc in range(n) if cc != c] +
-                             [(rr, c) for rr in range(n) if rr != r])
-    # singleton cages: pre-assign
-    def propagate(dom):
-        """dom: dict cell->bitmask. Mutate until fixpoint; False if empty."""
+            self.units.append([r * n + c for r in range(n)])
+
+    def _propagate(self, masks):
+        """Mutate masks (list of bit ints) to a fixpoint; return False on
+        contradiction, True otherwise."""
+        n = self.n
         changed = True
         while changed:
             changed = False
-            # row/col: singleton assignment removes value from peers;
-            # hidden single: value in exactly one cell of a row/col is fixed.
-            for r in range(n):
-                for c in range(n):
-                    d = dom[(r, c)]
-                    if d == 0: return False
-                    if d & (d - 1) == 0:  # singleton
-                        for p in peers[(r, c)]:
-                            if dom[p] & d:
-                                nd = dom[p] & ~d
-                                if nd == 0: return False
-                                dom[p] = nd; changed = True
-            # hidden singles in rows and columns
-            for line in ([[(r, c) for c in range(n)] for r in range(n)] +
-                         [[(r, c) for r in range(n)] for c in range(n)]):
+            for cells, tuples in self.cages:
+                if not tuples:
+                    return False
+                kept = [t for t in tuples
+                        if all(t[k] & masks[cells[k]] for k in range(len(cells)))]
+                if not kept:
+                    return False
+                for k, cell in enumerate(cells):
+                    union = 0
+                    for t in kept:
+                        union |= t[k]
+                    if union != masks[cell]:
+                        if not union:
+                            return False
+                        masks[cell] = union
+                        changed = True
+            for unit in self.units:
+                for cell in unit:
+                    m = masks[cell]
+                    if m == 0:
+                        return False
+                    if m & (m - 1) == 0:  # singleton: strip from unit peers
+                        for peer in unit:
+                            if peer != cell and masks[peer] & m:
+                                nm = masks[peer] & ~m
+                                if not nm:
+                                    return False
+                                masks[peer] = nm
+                                changed = True
                 for v in range(n):
                     bit = 1 << v
-                    places = [cell for cell in line if dom[cell] & bit]
-                    if not places: return False
-                    if len(places) == 1 and dom[places[0]] != bit:
-                        dom[places[0]] = bit; changed = True
-            # cage tuple filtering
-            for ci, (op, target, cells) in enumerate(cages):
-                alive = []
-                for tup in cage_tuples[ci]:
-                    if all(dom[cell] & (1 << (v - 1)) for cell, v in zip(cells, tup)):
-                        alive.append(tup)
-                if not alive: return False
-                for idx, cell in enumerate(cells):
-                    union = 0
-                    for tup in alive:
-                        union |= 1 << (tup[idx] - 1)
-                    if dom[cell] & ~union:
-                        nd = dom[cell] & union
-                        if nd == 0: return False
-                        dom[cell] = nd; changed = True
+                    places = [cell for cell in unit if masks[cell] & bit]
+                    if not places:
+                        return False
+                    if len(places) == 1 and masks[places[0]] != bit:
+                        masks[places[0]] = bit
+                        changed = True
         return True
-    dom = {cell: full for cell in cell_cage}
-    if not propagate(dom):
+
+    def solve(self):
+        masks = [self.full] * (self.n * self.n)
+        if not self._propagate(masks):
+            return None
+        return self._search(masks)
+
+    def _search(self, masks):
+        best_cell = -1
+        best_cnt = self.n + 1
+        for cell, m in enumerate(masks):
+            if m & (m - 1):  # not singleton
+                cnt = m.bit_count()
+                if cnt < best_cnt:
+                    best_cnt = cnt
+                    best_cell = cell
+                    if cnt == 2:
+                        break
+        if best_cell < 0:
+            return masks
+        m = masks[best_cell]
+        v = 1
+        while m:
+            if m & 1:
+                trial = list(masks)
+                trial[best_cell] = 1 << (v - 1)
+                if self._propagate(trial):
+                    r = self._search(trial)
+                    if r is not None:
+                        return r
+            m >>= 1
+            v += 1
         return None
-    def search(dom):
-        # MRV
-        best = None; best_cnt = n + 1
-        for cell, d in dom.items():
-            cnt = d.bit_count()
-            if 1 < cnt < best_cnt:
-                best = cell; best_cnt = cnt
-        if best is None:
-            return dom
-        for v in range(n):
-            if dom[best] & (1 << v):
-                nd = dict(dom); nd[best] = 1 << v
-                if propagate(nd):
-                    r = search(nd)
-                    if r is not None: return r
-        return None
-    sol = search(dom)
-    if sol is None: return None
-    grid = [[0] * n for _ in range(n)]
-    for (r, c), d in sol.items():
-        grid[r][c] = d.bit_length()
-    return grid
+
+def solve_puzzle(n, cages):
+    sol = _Solver(n, cages).solve()
+    if sol is None:
+        return ""
+    return "".join(str(sol[idx].bit_length()) for idx in range(n * n))
 
 def solve_text(data):
-    toks = data.split()
-    if not toks: return ""
-    pos = 0
-    t = int(toks[pos]); pos += 1
+    lines = data.splitlines()
+    if not lines:
+        return ""
+    t = int(lines[0].split()[0])
+    pos = 1
     out = []
     for _ in range(t):
-        n = int(toks[pos]); k = int(toks[pos + 1]); pos += 2
+        while pos < len(lines) and not lines[pos].strip():
+            pos += 1
+        n, k = map(int, lines[pos].split())
+        pos += 1
         cages = []
         for _ in range(k):
-            op = toks[pos]; target = int(toks[pos + 1]); m = int(toks[pos + 2]); pos += 3
-            cells = []
-            for _ in range(m):
-                cells.append((int(toks[pos]), int(toks[pos + 1]))); pos += 2
+            parts = lines[pos].split()
+            pos += 1
+            op = parts[0]
+            target = int(parts[1])
+            m = int(parts[2])
+            cells = [(int(parts[3 + 2 * i]), int(parts[4 + 2 * i]))
+                     for i in range(m)]
             cages.append((op, target, cells))
-        grid = solve_one(n, cages)
-        if grid is None:
-            out.append(''.join('0' * n for _ in range(n)))
-        else:
-            out.append(''.join(str(grid[r][c]) for r in range(n) for c in range(n)))
-    return '\n'.join(out) + '\n'
+        out.append(solve_puzzle(n, cages))
+    return "\n".join(out) + ("\n" if out else "")
 
 def main():
     in_dir = os.environ.get("MAKEFUN_INPUT_DIR") or "/input"
     out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR") or "/output"
     if os.path.isdir(in_dir):
         for name in sorted(os.listdir(in_dir)):
-            if not name.endswith(".in"): continue
+            if not name.endswith(".in"):
+                continue
             with open(os.path.join(in_dir, name), "rb") as fh:
                 data = fh.read().decode()
             os.makedirs(out_dir, exist_ok=True)
