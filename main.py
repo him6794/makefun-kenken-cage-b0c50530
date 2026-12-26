@@ -97,8 +97,15 @@ class _Solver:
                 cm = tuple(masks[c] for c in cells)
                 if st is not None and cm == st:
                     continue
-                kept = [t for t in tuples
-                        if all(t[k] & cm[k] for k in range(len(cells)))]
+                kept = []
+                for t in tuples:
+                    ok = True
+                    for k, cmk in enumerate(cm):
+                        if not t[k] & cmk:
+                            ok = False
+                            break
+                    if ok:
+                        kept.append(t)
                 if cached is not None:
                     cached[ci] = kept
                 stamp[ci] = cm
