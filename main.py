@@ -120,6 +120,8 @@ class _Solver:
                                     return False
                                 masks[peer] = nm
                                 changed = True
+                if all(masks[cell] & (masks[cell] - 1) == 0 for cell in unit):
+                    continue
                 for v in range(n):
                     bit = 1 << v
                     places = [cell for cell in unit if masks[cell] & bit]
