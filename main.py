@@ -78,18 +78,24 @@ class _Solver:
         for c in range(n):
             self.units.append([r * n + c for r in range(n)])
 
-    def _propagate(self, masks):
+    def _propagate(self, masks, cached=None):
         """Mutate masks (list of bit ints) to a fixpoint; return False on
-        contradiction, True otherwise."""
+        contradiction, True otherwise. `cached` maps cage index -> tuple
+        list already filtered against the current masks (masks only shrink,
+        so a cached list stays valid); updated in place."""
         n = self.n
         changed = True
         while changed:
             changed = False
-            for cells, tuples in self.cages:
+            for ci, (cells, tuples) in enumerate(self.cages):
+                if cached is not None and ci in cached:
+                    tuples = cached[ci]
                 if not tuples:
                     return False
                 kept = [t for t in tuples
                         if all(t[k] & masks[cells[k]] for k in range(len(cells)))]
+                if cached is not None:
+                    cached[ci] = kept
                 if not kept:
                     return False
                 for k, cell in enumerate(cells):
@@ -126,11 +132,11 @@ class _Solver:
 
     def solve(self):
         masks = [self.full] * (self.n * self.n)
-        if not self._propagate(masks):
+        if not self._propagate(masks, {}):
             return None
-        return self._search(masks)
+        return self._search(masks, {})
 
-    def _search(self, masks):
+    def _search(self, masks, cached):
         best_cell = -1
         best_cnt = self.n + 1
         for cell, m in enumerate(masks):
@@ -149,8 +155,9 @@ class _Solver:
             if m & 1:
                 trial = list(masks)
                 trial[best_cell] = 1 << (v - 1)
-                if self._propagate(trial):
-                    r = self._search(trial)
+                tcached = dict(cached)
+                if self._propagate(trial, tcached):
+                    r = self._search(trial, tcached)
                     if r is not None:
                         return r
             m >>= 1
