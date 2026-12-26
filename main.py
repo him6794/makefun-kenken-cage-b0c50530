@@ -89,18 +89,19 @@ class _Solver:
         while changed:
             changed = False
             for ci, (cells, tuples) in enumerate(self.cages):
-                if cached is not None and ci in cached:
+                if cached is not None and cached[ci] is not None:
                     tuples = cached[ci]
                 if not tuples:
                     return False
                 st = stamp.get(ci)
-                if st is not None and all(masks[c] == st[i] for i, c in enumerate(cells)):
+                cm = tuple(masks[c] for c in cells)
+                if st is not None and cm == st:
                     continue
                 kept = [t for t in tuples
-                        if all(t[k] & masks[cells[k]] for k in range(len(cells)))]
+                        if all(t[k] & cm[k] for k in range(len(cells)))]
                 if cached is not None:
                     cached[ci] = kept
-                stamp[ci] = tuple(masks[c] for c in cells)
+                stamp[ci] = cm
                 if not kept:
                     return False
                 for k, cell in enumerate(cells):
@@ -139,9 +140,9 @@ class _Solver:
 
     def solve(self):
         masks = [self.full] * (self.n * self.n)
-        if not self._propagate(masks, {}):
+        if not self._propagate(masks, [None] * len(self.cages)):
             return None
-        return self._search(masks, {})
+        return self._search(masks, [None] * len(self.cages))
 
     def _search(self, masks, cached):
         best_cell = -1
@@ -162,7 +163,7 @@ class _Solver:
             if m & 1:
                 trial = list(masks)
                 trial[best_cell] = 1 << (v - 1)
-                tcached = dict(cached)
+                tcached = list(cached)
                 if self._propagate(trial, tcached):
                     r = self._search(trial, tcached)
                     if r is not None:
