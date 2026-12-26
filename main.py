@@ -11,7 +11,7 @@ def _cage_tuples(op, target, cells, n):
     key = (op, target, cells, n)
     got = _TUPLE_CACHE.get(key)
     if got is not None:
-        return got
+        return got[0]
     m = len(cells)
     out = []
     if op == '=':
@@ -60,7 +60,7 @@ def _cage_tuples(op, target, cells, n):
                 rec(k + 1, na)
                 assign[k] = 0
         rec(0, 0 if op == '+' else 1)
-    _TUPLE_CACHE[key] = out
+    _TUPLE_CACHE[key] = (out, [tuple(1 << (v - 1) for v in t) for t in out])
     return out
 
 class _Solver:
@@ -69,9 +69,9 @@ class _Solver:
         self.full = (1 << n) - 1
         self.cages = []  # (cell_indices tuple, tuples as list of value-bit tuples)
         for op, target, cells in cages:
-            tuples = _cage_tuples(op, target, tuple(cells), n)
-            self.cages.append((tuple(r * n + c for r, c in cells),
-                               [tuple(1 << (v - 1) for v in t) for t in tuples]))
+            _cage_tuples(op, target, tuple(cells), n)
+            _bits = _TUPLE_CACHE[(op, target, tuple(cells), n)][1]
+            self.cages.append((tuple(r * n + c for r, c in cells), _bits))
         self.units = []
         for r in range(n):
             self.units.append([r * n + c for c in range(n)])
