@@ -84,6 +84,7 @@ class _Solver:
         list already filtered against the current masks (masks only shrink,
         so a cached list stays valid); updated in place."""
         n = self.n
+        stamp = {}
         changed = True
         while changed:
             changed = False
@@ -92,10 +93,14 @@ class _Solver:
                     tuples = cached[ci]
                 if not tuples:
                     return False
+                st = stamp.get(ci)
+                if st is not None and all(masks[c] == st[i] for i, c in enumerate(cells)):
+                    continue
                 kept = [t for t in tuples
                         if all(t[k] & masks[cells[k]] for k in range(len(cells)))]
                 if cached is not None:
                     cached[ci] = kept
+                stamp[ci] = tuple(masks[c] for c in cells)
                 if not kept:
                     return False
                 for k, cell in enumerate(cells):
