@@ -140,11 +140,18 @@ class _Solver:
                     continue
                 for v in range(n):
                     bit = 1 << v
-                    places = [cell for cell in unit if masks[cell] & bit]
-                    if not places:
+                    cnt = 0
+                    only = -1
+                    for cell in unit:
+                        if masks[cell] & bit:
+                            cnt += 1
+                            only = cell
+                            if cnt > 1:
+                                break
+                    if not cnt:
                         return False
-                    if len(places) == 1 and masks[places[0]] != bit:
-                        masks[places[0]] = bit
+                    if cnt == 1 and masks[only] != bit:
+                        masks[only] = bit
                         changed = True
         return True
 
