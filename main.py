@@ -120,6 +120,7 @@ class _Solver:
                             return False
                         masks[cell] = union
                         changed = True
+            cage_changed = changed
             for unit in self.units:
                 for cell in unit:
                     m = masks[cell]
@@ -133,6 +134,8 @@ class _Solver:
                                     return False
                                 masks[peer] = nm
                                 changed = True
+                if not cage_changed and not changed:
+                    continue
                 if all(masks[cell] & (masks[cell] - 1) == 0 for cell in unit):
                     continue
                 for v in range(n):
